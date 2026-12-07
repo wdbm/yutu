@@ -12,6 +12,8 @@ Create and activate a virtual environment, then install the local codebase and d
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install -e .
+
+sudo apt install fonts-cascadia-code fonts-freefont-otf
 ```
 
 Keep the environment active when running examples.
@@ -23,6 +25,24 @@ python3 -m pip install PyQt6
 ```
 
 The terminal renderer requires an interactive terminal with Unicode Braille support and Python `curses` support.
+
+### Terminal fonts
+
+The terminal renderer uses Unicode Braille characters (`U+2800`–`U+28FF`) to represent a grid of two by four points per character. Some fonts, including FreeSerif, draw hollow circles at unused dot positions. For a clear background, select a font that leaves unused positions blank. This appearance is controlled by the terminal font and any fallback fonts used for missing characters.
+
+The following open fonts leave unused Braille positions blank.
+
+|Font                         |Comments                           |Download                                                                                                                               |
+|-----------------------------|-----------------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
+|FreeMono                     |                                   |[GNU FreeFont TTF ZIP, including FreeMono](https://ftp.gnu.org/gnu/freefont/freefont-ttf-20120503.zip)                                 |
+|DejaVu Sans                  |This features filled square dots.  |[DejaVu Sans TTF ZIP](https://sourceforge.net/projects/dejavu/files/dejavu/2.37/dejavu-sans-ttf-2.37.zip/download)                     |
+|Noto Sans Symbols2           |This features filled circular dots.|[Noto Sans Symbols2 Regular TTF](https://raw.githubusercontent.com/google/fonts/main/ofl/notosanssymbols2/NotoSansSymbols2-Regular.ttf)|
+
+Check the font in the terminal with the following:
+
+```Bash
+printf 'Blank: [\u2800]  Dots: \u2801\u2803\u2807\u28ff\n'
+```
 
 ## Usage
 
