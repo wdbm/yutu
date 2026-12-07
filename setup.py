@@ -19,10 +19,12 @@ def main():
         packages                      = setuptools.find_packages(),
         package_dir                   = {"": "."},
         install_requires              = [
+                                        "numpy",
                                         "pandas>=0.24",
                                         "pygame",
                                         "vispy"
                                         ],
+        extras_require                = {"benchmark": ["docopt"]},
         include_package_data          = True,
         zip_safe                      = False
     )

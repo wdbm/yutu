@@ -37,6 +37,24 @@ python3 examples/example_cube_from_file_rotating_TTY.py
 
 Point-cloud files contain a comma-separated header with required `x`, `y` and `z` columns. Optional `r`, `g` and `b` columns use values from 0 to 255 and default to 255. The optional point size `s` defaults to 1. The `percentage` argument of `load_yutu_file` selects regularly spaced rows at an approximate percentage greater than 0 and at most 100. It can be omitted in order to load all rows.
 
+## Controls
+
+The terminal and Pygame renderers support automatic rotation and manual motion. Terminal movement keys select manual mode and apply one increment per key event, including terminal key repeat. Pygame movement keys are held in manual mode for continuous motion. `Space` switches between automatic rotation and manual mode.
+
+|Cause              |Effect                    |
+|-------------------|--------------------------|
+|`Escape`           |Close the renderer.       |
+|`Space`            |Toggle automatic rotation.|
+|`W` / `S`          |Rotate around the x-axis. |
+|`A` / `D`          |Rotate around the y-axis. |
+|`Q` / `E`          |Rotate around the z-axis. |
+|Left / right arrows|Move along the x-axis.    |
+|Up / down arrows   |Move along the z-axis.    |
+|`O` / `L`          |Move along the y-axis.    |
+|`F11`              |Toggle fullscreen.        |
+
+The terminal renderer adapts to resizing and restores terminal settings on exit or error. The VisPy example prints the controls for its independent flying camera.
+
 ## References
 
 ![](https://raw.githubusercontent.com/wdbm/yutu/master/media/scan000_1.png)

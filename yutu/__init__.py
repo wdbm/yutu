@@ -33,17 +33,19 @@
 """
 
 from collections import defaultdict
-import curses
+from collections.abc import Iterable
 import math
 import os
 import shutil
-import sys
 
+import numpy as np
 import pandas as pd
-from   pygame.locals import *
 import pygame
 import vispy.scene
 from vispy.scene import visuals
+
+from .terminal import BrailleFramebuffer, Projection_TTY
+from .timing import FixedStepClock, REFERENCE_FRAME_RATE
 
 name        = "yutu"
 __version__ = "2026-12-07T0107Z"
@@ -270,14 +272,22 @@ def project_point(
     window_width    = None,
     window_height   = None,
     field_of_view   = None,
-    viewer_distance = None
+    viewer_distance = None,
+    near_plane      = 0.01,
+    far_plane       = None
     ):
+    """
+    Project a point, returning NaN screen coordinates outside the depth interval.
+    """
+    if not math.isfinite(near_plane) or near_plane <= 0:
+        raise ValueError("Near plane must be finite and greater than zero.")
+    if far_plane is not None and (not math.isfinite(far_plane) or far_plane <= near_plane):
+        raise ValueError("Far plane must be finite and greater than the near plane, or None.")
     viewer_distance = float(viewer_distance)
-    # generate 2D perspective projection of point
-    if viewer_distance != -z:
-        factor = field_of_view / (viewer_distance + z)
-    else:
-        factor = 50000000 # infinity
+    depth = viewer_distance + z
+    if not math.isfinite(depth) or depth < near_plane or (far_plane is not None and depth > far_plane):
+        return (math.nan, math.nan, 1)
+    factor = field_of_view / depth
     x =  x * factor + window_width / 2
     y = -y * factor + window_height / 2
     return (x, y, 1)
@@ -461,67 +471,191 @@ class Canvas_TTY(object):
             for x, y in Canvas_TTY.line(x1, y1, x2, y2):
                 yield x, y
 
-class Projection(object):
-    def __init__(
-        self,
-        df = None,
-        s  = 1
-        ):
-        self.df = tidy(df, s = s)
-        self.configure()
-    def configure(self, **kwargs):
-        defaults = {
-            "mode"                    : "rotate",
-            #"mode"                    : "control_rigid_body_motions",
-            "window_width"            : 1280,
-            "window_height"           : 960,
-            "field_of_view"           : 256,
-            "viewer_distance"         : 4,
-            "angle_change_rate"       : 2,
-            "displacement_change_rate": 0.2,
-            "angle_x"                 : 0,
-            "angle_y"                 : 0,
-            "angle_z"                 : 0,
-            "displacement_x"          : 0,
-            "displacement_y"          : 0,
-            "displacement_z"          : 0
-        }
-        self.__dict__.update(defaults)
+class Projection:
+    """
+    Transform cached numeric point data and expose DataFrame output.
+    """
+
+    _defaults = {
+        "mode": "rotate",
+        "window_width": 1280,
+        "window_height": 960,
+        "field_of_view": 256,
+        "viewer_distance": 4,
+        "near_plane": 0.01,
+        "far_plane": None,
+        "angle_change_rate": 2,
+        "displacement_change_rate": 0.2,
+        "angle_x": 0, "angle_y": 0, "angle_z": 0,
+        "displacement_x": 0, "displacement_y": 0, "displacement_z": 0,
+    }
+    _control_changes = {
+        "rotate_x_positive": ("angle_x", 1), "rotate_x_negative": ("angle_x", -1),
+        "rotate_y_positive": ("angle_y", 1), "rotate_y_negative": ("angle_y", -1),
+        "rotate_z_positive": ("angle_z", 1), "rotate_z_negative": ("angle_z", -1),
+        "move_x_positive": ("displacement_x", 1), "move_x_negative": ("displacement_x", -1),
+        "move_y_positive": ("displacement_y", 1), "move_y_negative": ("displacement_y", -1),
+        "move_z_positive": ("displacement_z", 1), "move_z_negative": ("displacement_z", -1),
+    }
+
+    def __init__(self, df: pd.DataFrame = None, s: float = 1):
+        self.__dict__.update(self._defaults)
+        self._default_size = s
+        self._df = df
+        self.frame_revision = 0
+        self.refresh_data()
+
+    @property
+    def df(self) -> pd.DataFrame:
+        """
+        Return point data with lazily generated `prime` and `project` tuple columns.
+
+        Read this property again after updates to refresh the tuple columns.
+        Clipped points have NaN screen coordinates; `visible_mask` selects points
+        whose centres are within both the depth interval and viewport.
+        """
+        self._project()
+        if self._dataframe_dirty:
+            for column, values in (("prime", self.transformed_points), ("project", self.projected_points)):
+                self._df[column] = pd.Series(list(map(tuple, values)), index=self._df.index, dtype=object)
+            self._dataframe_dirty = False
+        return self._df
+
+    @df.setter
+    def df(self, value: pd.DataFrame) -> None:
+        previous = self._df
+        self._df = value
+        try:
+            self.refresh_data()
+        except (TypeError, ValueError):
+            self._df = previous
+            raise
+
+    def refresh_data(self) -> None:
+        """
+        Validate source columns and rebuild runtime arrays after point-data edits.
+        """
+        data = tidy(self._df, s=self._default_size)
+        positions = data[["x", "y", "z"]].to_numpy(dtype=float, copy=True)
+        colours = data[["r", "g", "b"]].to_numpy(dtype=float)
+        sizes = data["s"].to_numpy(dtype=float, copy=True)
+        if not np.isfinite(positions).all():
+            raise ValueError("Point coordinates must be finite numbers.")
+        if not np.isfinite(colours).all():
+            raise ValueError("Point colours must be finite numbers.")
+        if not np.isfinite(sizes).all() or np.any(sizes < 0):
+            raise ValueError("Point sizes must be finite and non-negative.")
+        self.positions = np.ascontiguousarray(positions)
+        self.colours = np.clip(colours, 0, 255).astype(np.uint8)
+        self.sizes = sizes
+        self.transformed_points = np.empty_like(self.positions)
+        self.projected_points = np.empty_like(self.positions)
+        self.depths = np.empty(len(positions))
+        self._scales = np.empty(len(positions))
+        self.depth_visible_mask = np.empty(len(positions), dtype=bool)
+        self.visible_mask = np.empty(len(positions), dtype=bool)
+        self._projection_state = None
+        self._dataframe_dirty = True
+        self._project()
+
+    def configure(self, **kwargs) -> None:
+        """
+        Apply specified settings, preserving other settings and validating changes.
+        """
+        unknown = set(kwargs) - self._defaults.keys()
+        if unknown:
+            raise TypeError(f"Unknown projection settings: {', '.join(sorted(unknown))}.")
+        previous = {key: getattr(self, key) for key in kwargs}
         self.__dict__.update(kwargs)
+        try:
+            self._validate_settings()
+        except (TypeError, ValueError):
+            self.__dict__.update(previous)
+            raise
         self._project()
-    def _project(self):
-        if self.df.empty:
-            self.df["prime"] = pd.Series(index=self.df.index, dtype=object)
-            self.df["project"] = pd.Series(index=self.df.index, dtype=object)
+
+    def _validate_settings(self) -> None:
+        for key in self._defaults:
+            if key in ("mode", "far_plane"):
+                continue
+            if not math.isfinite(getattr(self, key)):
+                raise ValueError(f"Projection setting {key} must be finite.")
+        for key in ("window_width", "window_height", "field_of_view", "near_plane"):
+            if getattr(self, key) <= 0:
+                raise ValueError(f"Projection setting {key} must be greater than zero.")
+        if self.far_plane is not None and (
+            not math.isfinite(self.far_plane) or self.far_plane <= self.near_plane
+        ):
+            raise ValueError("Far plane must be finite and greater than the near plane, or None.")
+
+    def _project(self) -> None:
+        state = tuple(getattr(self, key) for key in self._defaults)
+        if state == self._projection_state:
             return
-        self.df["prime"] = self.df.apply(lambda row: rotate_point(
-            x               = row["x"],
-            y               = row["y"],
-            z               = row["z"],
-            angle_x         = self.angle_x,
-            angle_y         = self.angle_y,
-            angle_z         = self.angle_z
-        ), axis = 1)
-        self.df["prime"] = self.df.apply(lambda row: (
-            row["prime"][0] + self.displacement_x,
-            row["prime"][1] + self.displacement_y,
-            row["prime"][2] + self.displacement_z,
-        ), axis = 1)
-        self.df["project"] = self.df.apply(lambda row: project_point(
-            x               = row["prime"][0],
-            y               = row["prime"][1],
-            z               = row["prime"][2],
-            window_width    = self.window_width,
-            window_height   = self.window_height,
-            field_of_view   = self.field_of_view,
-            viewer_distance = self.viewer_distance
-        ), axis=1)
-    def update(self):
+        self._validate_settings()
+        sin_x, sin_y, sin_z = np.sin(np.radians((self.angle_x, self.angle_y, self.angle_z)))
+        cos_x, cos_y, cos_z = np.cos(np.radians((self.angle_x, self.angle_y, self.angle_z)))
+        x, y, z = self.positions.T
+        rotated_y = y * cos_x - z * sin_x
+        rotated_z = y * sin_x + z * cos_x
+        rotated_x = rotated_z * sin_y + x * cos_y
+        transformed = self.transformed_points
+        transformed[:, 0] = rotated_x * cos_z - rotated_y * sin_z + self.displacement_x
+        transformed[:, 1] = rotated_x * sin_z + rotated_y * cos_z + self.displacement_y
+        transformed[:, 2] = rotated_z * cos_y - x * sin_y + self.displacement_z
+        np.add(transformed[:, 2], self.viewer_distance, out=self.depths)
+        self.depth_visible_mask[:] = np.isfinite(self.depths) & (self.depths >= self.near_plane)
+        if self.far_plane is not None:
+            self.depth_visible_mask &= self.depths <= self.far_plane
+        self._scales.fill(0)
+        np.divide(self.field_of_view, self.depths, out=self._scales, where=self.depth_visible_mask)
+        self.projected_points[:, 0] = transformed[:, 0] * self._scales + self.window_width / 2
+        self.projected_points[:, 1] = -transformed[:, 1] * self._scales + self.window_height / 2
+        self.projected_points[:, 2] = 1
+        self.projected_points[~self.depth_visible_mask, :2] = np.nan
+        screen_x, screen_y = self.projected_points[:, :2].T
+        self.visible_mask[:] = (
+            self.depth_visible_mask
+            & (screen_x >= 0) & (screen_x < self.window_width)
+            & (screen_y >= 0) & (screen_y < self.window_height)
+        )
+        self._dataframe_dirty = True
+        self._projection_state = state
+        self.frame_revision += 1
+
+    def update(self, elapsed_seconds: float = 1 / REFERENCE_FRAME_RATE, *, project: bool = True) -> None:
+        """
+        Advance motion by elapsed time, optionally deferring projection until drawing.
+
+        Change rates specify the movement over 1/50 second. The default duration
+        advances one such interval; renderers supply fixed simulation durations.
+        """
+        if not math.isfinite(elapsed_seconds) or elapsed_seconds < 0:
+            raise ValueError("Elapsed time must be finite and non-negative.")
         if self.mode == "rotate":
-            self.angle_x += self.angle_change_rate
-            self.angle_y += self.angle_change_rate
-            self.angle_z += self.angle_change_rate
-        self._project()
+            angle_change = self.angle_change_rate * REFERENCE_FRAME_RATE * elapsed_seconds
+            self.angle_x += angle_change
+            self.angle_y += angle_change
+            self.angle_z += angle_change
+        if project:
+            self._project()
+
+    def apply_controls(self, actions: Iterable[str], elapsed_seconds: float) -> None:
+        """
+        Apply named movement actions over elapsed time without projecting points.
+        """
+        if not math.isfinite(elapsed_seconds) or elapsed_seconds < 0:
+            raise ValueError("Elapsed time must be finite and non-negative.")
+        changes = []
+        for action in actions:
+            if action not in self._control_changes:
+                raise ValueError(f"Unknown movement action: {action}.")
+            attribute, direction = self._control_changes[action]
+            rate = self.angle_change_rate if attribute.startswith("angle_") else self.displacement_change_rate
+            changes.append((attribute, direction * rate * REFERENCE_FRAME_RATE * elapsed_seconds))
+        for attribute, change in changes:
+            setattr(self, attribute, getattr(self, attribute) + change)
+
 
 class Projection_Pygame(object):
     def __init__(
@@ -546,100 +680,76 @@ class Projection_Pygame(object):
         self.font            = pygame.font.SysFont("monospace", 15)
         pygame.display.set_caption(self.caption)
         pygame.key.set_repeat(10, 10)
-    def run(self):
-        while True:
-            self.clock.tick(self.frame_rate)
-            self.display.fill((0, 0, 0))
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT or event.type == KEYDOWN and event.key == K_ESCAPE:
-                    sys.exit()
-            if self.projection.mode == "control_rigid_body_motions":
-                keys = pygame.key.get_pressed()
-                if keys[K_w]:     self.projection.angle_x        +=  self.projection.angle_change_rate
-                if keys[K_s]:     self.projection.angle_x        += -self.projection.angle_change_rate
-                if keys[K_d]:     self.projection.angle_y        += -self.projection.angle_change_rate
-                if keys[K_a]:     self.projection.angle_y        +=  self.projection.angle_change_rate
-                if keys[K_q]:     self.projection.angle_z        +=  self.projection.angle_change_rate
-                if keys[K_e]:     self.projection.angle_z        += -self.projection.angle_change_rate
-                if keys[K_UP]:    self.projection.displacement_z +=  self.projection.displacement_change_rate
-                if keys[K_DOWN]:  self.projection.displacement_z += -self.projection.displacement_change_rate
-                if keys[K_RIGHT]: self.projection.displacement_x +=  self.projection.displacement_change_rate
-                if keys[K_LEFT]:  self.projection.displacement_x += -self.projection.displacement_change_rate
-                if keys[K_o]:     self.projection.displacement_y +=  self.projection.displacement_change_rate
-                if keys[K_l]:     self.projection.displacement_y += -self.projection.displacement_change_rate
-                if keys[K_F11]:   pygame.display.toggle_fullscreen()
-            for p in self.projection.df[["project", "hexcolor", "s"]].values:
-                self.display.fill(
-                    HEX_to_RGB(p[1]),
-                    (
-                        int(p[0][0]), # x
-                        int(p[0][1]), # y
-                        p[2],         # s
-                        p[2]          # s
-                    )
-                )
-                #self.display.set_at(
-                #    (
-                #        int(p[0][0]), # x
-                #        int(p[0][1])  # y
-                #
-                #    ),
-                #    HEX_to_RGB(p[1]),
-                #)
-            if self.geometry_status is True:
-                self.display.blit(
-                    geometry_status_text_box(
-                        angle_x        = self.projection.angle_x,
-                        angle_y        = self.projection.angle_y,
-                        angle_z        = self.projection.angle_z,
-                        displacement_x = self.projection.displacement_x,
-                        displacement_y = self.projection.displacement_y,
-                        displacement_z = self.projection.displacement_z,
-                        font           = self.font
-                    ),
-                    (0, 0)
-                )
-            pygame.display.flip()
-            self.projection.update()
-
-class Projection_TTY(object):
-    def __init__(
-        self,
-        projection      = None
-        ):
-        self.projection = projection
-        window_width    = (terminal_dimensions()[0] - 1) * 2
-        window_height   = (terminal_dimensions()[1] - 1) * 4
-        self.projection.configure(
-            window_width    = window_width,
-            window_height   = window_height,
-            field_of_view   = 40,
-            viewer_distance = 3
+    def draw_frame(self) -> None:
+        """
+        Draw visible points using cached numeric colours and point sizes.
+        """
+        self.display.fill((0, 0, 0))
+        projection = self.projection
+        screen_x, screen_y = projection.projected_points[:, :2].T
+        # A square can overlap the viewport even when its origin is off-screen.
+        visible = (
+            projection.depth_visible_mask & (projection.sizes > 0)
+            & (screen_x < projection.window_width) & (screen_x + projection.sizes > 0)
+            & (screen_y < projection.window_height) & (screen_y + projection.sizes > 0)
         )
-        self.frame_rate = 50
-        self.clock      = pygame.time.Clock()
-        self.stdscr     = curses.initscr()
-        self.stdscr.refresh()
-        self.canvas     = Canvas_TTY()
-        self.canvas.set(0, 0)
-        self.canvas.set(window_width, window_height)
-    def run(self):
-        while True:
-            for p in self.projection.df[["project", "hexcolor", "s"]].values:
-                x = int(p[0][0])
-                y = int(p[0][1])
-                self.canvas.set(x, y)
-            f = self.canvas.frame(
-                0,                                 # min x
-                0,                                 # min y
-                int(self.projection.window_width), # max x
-                int(self.projection.window_height) # max y
+        for point, colour, size in zip(
+            projection.projected_points[visible], projection.colours[visible], projection.sizes[visible]
+        ):
+            self.display.fill(colour, (int(point[0]), int(point[1]), size, size))
+        if self.geometry_status:
+            self.display.blit(
+                geometry_status_text_box(
+                    angle_x=projection.angle_x,
+                    angle_y=projection.angle_y,
+                    angle_z=projection.angle_z,
+                    displacement_x=projection.displacement_x,
+                    displacement_y=projection.displacement_y,
+                    displacement_z=projection.displacement_z,
+                    font=self.font,
+                ),
+                (0, 0),
             )
-            self.stdscr.addstr(0, 0, "{0}\n".format(f))
-            self.stdscr.refresh()
-            self.clock.tick(self.frame_rate)
-            self.canvas.clear()
-            self.projection.update()
+
+    def run(self) -> None:
+        """
+        Run timed simulation and rendering, releasing the display on every exit.
+        """
+        controls = {
+            pygame.K_w: "rotate_x_positive", pygame.K_s: "rotate_x_negative",
+            pygame.K_a: "rotate_y_positive", pygame.K_d: "rotate_y_negative",
+            pygame.K_q: "rotate_z_positive", pygame.K_e: "rotate_z_negative",
+            pygame.K_UP: "move_z_positive", pygame.K_DOWN: "move_z_negative",
+            pygame.K_RIGHT: "move_x_positive", pygame.K_LEFT: "move_x_negative",
+            pygame.K_o: "move_y_positive", pygame.K_l: "move_y_negative",
+        }
+        simulation_clock = FixedStepClock()
+        try:
+            while True:
+                elapsed_seconds = self.clock.tick(self.frame_rate) / 1000
+                for event in pygame.event.get():
+                    if event.type == pygame.QUIT or (
+                        event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
+                    ):
+                        return
+                    if event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE:
+                        self.projection.mode = (
+                            "control_rigid_body_motions" if self.projection.mode == "rotate" else "rotate"
+                        )
+                    if event.type == pygame.KEYDOWN and event.key == pygame.K_F11:
+                        pygame.display.toggle_fullscreen()
+                keys = pygame.key.get_pressed()
+                actions = [action for key, action in controls.items() if keys[key]]
+                for _ in range(simulation_clock.advance(elapsed_seconds)):
+                    if self.projection.mode == "control_rigid_body_motions":
+                        self.projection.apply_controls(actions, simulation_clock.step_seconds)
+                    self.projection.update(simulation_clock.step_seconds, project=False)
+                self.projection._project()
+                self.draw_frame()
+                pygame.display.flip()
+        finally:
+            pygame.quit()
+
 
 class Projection_VisPy(object):
     def __init__(
