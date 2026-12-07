@@ -55,6 +55,16 @@ python3 examples/example_cube_from_file_rotating_PyGame.py
 python3 examples/example_cube_from_file_rotating_TTY.py
 ```
 
+Display the `scan000.3d` point cloud:
+
+```Bash
+python3 examples/example_scan000_from_file_rotating_VisPy.py
+python3 examples/example_scan000_from_file_rotating_PyGame.py
+python3 examples/example_scan000_from_file_rotating_TTY.py
+```
+
+The scan examples centre and uniformly scale the display coordinates to fit the viewing area. Pygame and terminal examples use 10 % of the points for responsiveness; VisPy uses the full cloud. Adjust `POINT_PERCENTAGE` at the start of each scan script to change the sampling. All file-based examples locate their data relative to the script, so they can also be launched from another working directory. The VisPy examples use an interactive flying camera; automatic rotation is provided by the Pygame and terminal examples.
+
 Point-cloud files contain a comma-separated header with required `x`, `y` and `z` columns. Optional `r`, `g` and `b` columns use values from 0 to 255 and default to 255. The optional point size `s` defaults to 1. The `percentage` argument of `load_yutu_file` selects regularly spaced rows at an approximate percentage greater than 0 and at most 100. It can be omitted in order to load all rows.
 
 ## Controls
