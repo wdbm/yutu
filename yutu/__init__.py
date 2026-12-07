@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
 
 """
 ################################################################################
@@ -33,23 +33,20 @@
 """
 
 from collections import defaultdict
-import csv
 import curses
 import math
-import math
 import os
-import subprocess
+import shutil
 import sys
 
 import pandas as pd
 from   pygame.locals import *
-import numpy
 import pygame
 import vispy.scene
 from vispy.scene import visuals
 
 name        = "yutu"
-__version__ = "2018-09-25T2034Z"
+__version__ = "2026-12-07T0107Z"
 
 def radians(degrees):
     return(degrees * math.pi / 180)
@@ -87,14 +84,13 @@ def HEX_to_RGB(HEX_string):
            )
 
 def terminal_dimensions():
-    rows, columns = subprocess.check_output(["stty", "size"]).split()
-    return (int(columns), int(rows))
+    dimensions = shutil.get_terminal_size()
+    return dimensions.columns, dimensions.lines
 
-class TextRectException:
-    def __init__(self, message = None):
-        self.message = message
-    def __str__(self):
-        return self.message
+class TextRectException(ValueError):
+    """
+    Indicate that text cannot be laid out within the requested rectangle.
+    """
 
 def text_box(
     text             = None,
@@ -108,28 +104,29 @@ def text_box(
     Return a surface containing specified text, anti-aliased and reformatted to
     fit within the specified rectangle, wrapping as necessary.
     """
+    if justification not in (0, 1, 2):
+        raise TextRectException("Justification must be 0 (left), 1 (centre) or 2 (right).")
     final_lines = []
     requested_lines = text.splitlines()
     # Create a series of lines to fit in the specified rectangle.
     for requested_line in requested_lines:
         if font.size(requested_line)[0] > rect.width:
-            words = requested_line.split(' ')
+            words = requested_line.split()
             # If any of the words are too long to fit, return.
             for word in words:
-                if font.size(word)[0] >= rect.width:
+                if font.size(word)[0] > rect.width:
                     # Raise an exception if the word is too long to fit in the
                     # specified rectangle.
-                    raise(Exception)
+                    raise TextRectException(f"Word {word!r} exceeds the text-box width.")
             # Start a new line.
             accumulated_line = ""
             for word in words:
-                test_line = accumulated_line + word + " "
-                # Build the line while the words fit.    
-                if font.size(test_line)[0] < rect.width:
+                test_line = f"{accumulated_line} {word}" if accumulated_line else word
+                if font.size(test_line)[0] <= rect.width:
                     accumulated_line = test_line
                 else:
                     final_lines.append(accumulated_line)
-                    accumulated_line = word + " "
+                    accumulated_line = word
             final_lines.append(accumulated_line)
         else:
             final_lines.append(requested_line)
@@ -138,10 +135,10 @@ def text_box(
     surface.fill(background_color)
     accumulated_height = 0
     for line in final_lines:
-        if accumulated_height + font.size(line)[1] >= rect.height:
+        if accumulated_height + font.size(line)[1] > rect.height:
             # Raise an exception if the wrapped text is too tall to fit in the
             # specified rectangle.
-            raise(Exception)
+            raise TextRectException("Wrapped text exceeds the text-box height.")
         if line != "":
             temporary_surface = font.render(line, 1, text_color)
             if justification == 0:
@@ -161,10 +158,6 @@ def text_box(
                     (rect.width - temporary_surface.get_width(),
                     accumulated_height)
                 )
-            else:
-                # Raise an exception if there is invalid justification
-                # specified.
-                raise(Excepton)
         accumulated_height += font.size(line)[1]
     return(surface)
 
@@ -213,11 +206,17 @@ def load_yutu_file(
     ):
     """
     Load from a plaintext delimited file with fields x, y, z, r, g, b, s. The
-    coordinates (x, y, z) are required and the colors (r, g, b) and the sizes
+    coordinates (x, y, z) are required and the colours (r, g, b) and the sizes
     (s) are optional. Return the data as a pandas DataFrame.
+
+    If specified, percentage must be greater than 0 and at most 100. Rows are
+    selected at a regular interval approximating the requested percentage.
     """
-    df = pd.read_csv(filepath, sep = "\s*,\s*", engine = "python")
-    if percentage: df = df[::int(100 / percentage)]
+    if percentage is not None and not 0 < percentage <= 100:
+        raise ValueError("Percentage must be greater than 0 and at most 100.")
+    df = pd.read_csv(filepath, sep = r"\s*,\s*", engine = "python")
+    if percentage is not None:
+        df = df.iloc[::int(100 / percentage)].copy()
     df = tidy(df, s = s)
     return df
 
@@ -225,9 +224,21 @@ def tidy(
     df,
     s = 1
     ):
-    df["s"]             = df["s"].fillna(s)
-    df[["r", "g", "b"]] = df[["r", "g", "b"]].fillna(255)
-    df["hexcolor"]      = df.apply(lambda row: RGB_to_HEX((row["r"], row["g"], row["b"])), axis = 1)
+    """
+    Fill optional point attributes and validate required coordinate columns.
+
+    Update and return the supplied DataFrame, including empty point clouds.
+    """
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("Point data must be a pandas DataFrame.")
+    missing_columns = [column for column in ("x", "y", "z") if column not in df]
+    if missing_columns:
+        raise ValueError(f"Missing coordinate columns: {', '.join(missing_columns)}.")
+    for column, default in (("s", s), ("r", 255), ("g", 255), ("b", 255)):
+        df[column] = df[column].fillna(default) if column in df else default
+    df["hexcolor"] = [
+        RGB_to_HEX(colour) for colour in df[["r", "g", "b"]].itertuples(index=False, name=None)
+    ]
     return df
 
 def rotate_point(
@@ -303,7 +314,7 @@ class Canvas_TTY(object):
         """
         Convert coordinates (x, y) to Unicode Braille (columns, rows).
         """
-        return int(round(x) / 2), int(round(y) / 4)
+        return round(x) // 2, round(y) // 4
 
     def clear(self):
         """
@@ -315,6 +326,7 @@ class Canvas_TTY(object):
         """
         Set a pixel at coordinate (x, y).
         """
+        x, y = round(x), round(y)
         column, row = self.Braille_coordinates(x, y)
         self.characters[row][column] |= self.pixel_map[y % 4][x % 2]
 
@@ -322,6 +334,7 @@ class Canvas_TTY(object):
         """
         Unset a pixel at coordinate (x, y).
         """
+        x, y = round(x), round(y)
         column, row = self.Braille_coordinates(x, y)
         self.characters[row][column] &= ~self.pixel_map[y % 4][x % 2]
 
@@ -329,6 +342,7 @@ class Canvas_TTY(object):
         """
         Toggle a pixel at coordinate (x, y).
         """
+        x, y = round(x), round(y)
         column, row = self.Braille_coordinates(x, y)
         if self.characters[row][column] & self.pixel_map[y % 4][x % 2]:
             self.unset(x, y)
@@ -347,6 +361,7 @@ class Canvas_TTY(object):
         """
         Get the state of a pixel at coordinate (x, y).
         """
+        x, y = round(x), round(y)
         dot_index = self.pixel_map[y % 4][x % 2]
         column, row = self.Braille_coordinates(x, y)
         character = self.characters.get(row, {}).get(column)
@@ -403,9 +418,10 @@ class Canvas_TTY(object):
         ret = self.carriage_return.join(self.rows(min_x, min_y, max_x, max_y))
         return ret
 
+    @staticmethod
     def line(x1, y1, x2, y2):
         """
-        Yield the coordinates of the line from (x1, x2) to (x2, y2).
+        Yield the coordinates of the line from (x1, y1) to (x2, y2).
         """
         x1 = round(x1)
         y1 = round(y1)
@@ -423,6 +439,7 @@ class Canvas_TTY(object):
             if x_difference: x += (float(n) * x_difference) / r * x_direction
             yield (x, y)
     
+    @staticmethod
     def polygon(
         center_x = 0,
         center_y = 0,
@@ -430,7 +447,7 @@ class Canvas_TTY(object):
         radius   = 4
         ):
         """
-        Yield the coordinates of the lines of a polygon with specified center
+        Yield the coordinates of the lines of a polygon with specified centre
         coordinates, number of sides and radius.
         """
         degree = float(360) / sides
@@ -441,7 +458,7 @@ class Canvas_TTY(object):
             y1 = (center_y + math.sin(math.radians(a))) * (radius + 1) / 2
             x2 = (center_x + math.cos(math.radians(b))) * (radius + 1) / 2
             y2 = (center_y + math.sin(math.radians(b))) * (radius + 1) / 2
-            for x, y in line(x1, y1, x2, y2):
+            for x, y in Canvas_TTY.line(x1, y1, x2, y2):
                 yield x, y
 
 class Projection(object):
@@ -473,6 +490,10 @@ class Projection(object):
         self.__dict__.update(kwargs)
         self._project()
     def _project(self):
+        if self.df.empty:
+            self.df["prime"] = pd.Series(index=self.df.index, dtype=object)
+            self.df["project"] = pd.Series(index=self.df.index, dtype=object)
+            return
         self.df["prime"] = self.df.apply(lambda row: rotate_point(
             x               = row["x"],
             y               = row["y"],
@@ -627,7 +648,7 @@ class Projection_VisPy(object):
         s_factor    = 3,
         camera_type = "fly"
         ):
-        self.df       = df
+        self.df       = tidy(df)
         self.s_factor = s_factor
         self.canvas   = vispy.scene.SceneCanvas(
             keys = "interactive",
@@ -637,10 +658,10 @@ class Projection_VisPy(object):
         #self.axis = visuals.XYZAxis(parent = self.view.scene)
         self.scatter = visuals.Markers()
         self.scatter.set_data(
-            self.df[["x", "y", "z"]].as_matrix(),
+            self.df[["x", "y", "z"]].to_numpy(dtype=float),
             edge_color = None,
-            face_color = (df[["r", "g", "b"]] / 255).as_matrix(),
-            size       = self.df["s"].values * self.s_factor
+            face_color = self.df[["r", "g", "b"]].to_numpy(dtype=float) / 255,
+            size       = self.df["s"].to_numpy(dtype=float) * self.s_factor
         )
         self.view.add(self.scatter)
         self.view.camera = camera_type

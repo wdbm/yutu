@@ -1,11 +1,13 @@
-#!/usr/bin/env python
+#!/usr/bin/env python3
+
+from pathlib import Path
 
 import yutu
 
 def main():
 
-    df = yutu.load_yutu_file(filepath = "cube.3d", percentage = 100)
-    #df = yutu.load_yutu_file(filepath = "scan000.3d", percentage = 0.1)
+    data_path = Path(__file__).resolve().with_name("cube.3d")
+    df = yutu.load_yutu_file(filepath = data_path, percentage = 100)
 
     _p = yutu.Projection(df = df)
     p = yutu.Projection_TTY(projection = _p)
