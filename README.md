@@ -67,6 +67,10 @@ The scan examples centre and uniformly scale the display coordinates to fit the 
 
 Point-cloud files contain a comma-separated header with required `x`, `y` and `z` columns. Optional `r`, `g` and `b` columns use values from 0 to 255 and default to 255. The optional point size `s` defaults to 1. The `percentage` argument of `load_yutu_file` selects regularly spaced rows at an approximate percentage greater than 0 and at most 100. It can be omitted in order to load all rows.
 
+### Terminal colour
+
+Terminal colour is enabled by default. Each Braille character retains eight independent dot positions and uses one foreground colour, averaged from the visible points falling in that character. Overlapping points contribute equally, without depth testing. Colours are approximated using the available terminal palette, with monochrome fallback when colour support is unavailable. The terminal background is retained where supported, otherwise colour mode uses a black background. Data without RGB values uses white points. Press `C` to toggle colour while running, or pass `colour_enabled=False` to start in monochrome mode:
+
 ## Controls
 
 The terminal and Pygame renderers support automatic rotation and manual motion. Terminal movement keys select manual mode and apply one increment per key event, including terminal key repeat. Pygame movement keys are held in manual mode for continuous motion. `Space` switches between automatic rotation and manual mode.
@@ -75,6 +79,7 @@ The terminal and Pygame renderers support automatic rotation and manual motion. 
 |-------------------|--------------------------|
 |`Escape`           |Close the renderer.       |
 |`Space`            |Toggle automatic rotation.|
+|`C`                |Toggle terminal colour.   |
 |`W` / `S`          |Rotate around the x-axis. |
 |`A` / `D`          |Rotate around the y-axis. |
 |`Q` / `E`          |Rotate around the z-axis. |
