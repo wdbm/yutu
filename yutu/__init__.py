@@ -44,11 +44,13 @@ import pygame
 import vispy.scene
 from vispy.scene import visuals
 
-from .terminal import BrailleFramebuffer, Projection_TTY
+from .terminal import BrailleFramebuffer, BraillePresenter, Projection_TTY
+from .terminal_input import KeyEvent, TerminalInput
 from .timing import FixedStepClock, REFERENCE_FRAME_RATE
+from .pixel import PygameFramebufferPresenter, VispyFramebufferPresenter, WindowEvent
 
 name        = "yutu"
-__version__ = "2026-12-07T0107Z"
+__version__ = "2026-12-11T2234Z"
 
 def radians(degrees):
     return(degrees * math.pi / 180)
@@ -508,11 +510,11 @@ class Projection:
     @property
     def df(self) -> pd.DataFrame:
         """
-        Return point data with lazily generated `prime` and `project` tuple columns.
-
-        Read this property again after updates to refresh the tuple columns.
-        Clipped points have NaN screen coordinates; `visible_mask` selects points
-        whose centres are within both the depth interval and viewport.
+        Return point data with lazily generated `prime` and `project` tuple
+        columns. Read this property again after updates to refresh the tuple
+        columns. Clipped points have NaN screen coordinates; `visible_mask`
+        selects points whose centres are within both the depth interval and
+        viewport.
         """
         self._project()
         if self._dataframe_dirty:
@@ -533,7 +535,8 @@ class Projection:
 
     def refresh_data(self) -> None:
         """
-        Validate source columns and rebuild runtime arrays after point-data edits.
+        Validate source columns and rebuild runtime arrays after point-data
+        edits.
         """
         data = tidy(self._df, s=self._default_size)
         positions = data[["x", "y", "z"]].to_numpy(dtype=float, copy=True)
@@ -560,7 +563,8 @@ class Projection:
 
     def configure(self, **kwargs) -> None:
         """
-        Apply specified settings, preserving other settings and validating changes.
+        Apply specified settings, preserving other settings and validating
+        changes.
         """
         unknown = set(kwargs) - self._defaults.keys()
         if unknown:
@@ -625,10 +629,10 @@ class Projection:
 
     def update(self, elapsed_seconds: float = 1 / REFERENCE_FRAME_RATE, *, project: bool = True) -> None:
         """
-        Advance motion by elapsed time, optionally deferring projection until drawing.
-
-        Change rates specify the movement over 1/50 second. The default duration
-        advances one such interval; renderers supply fixed simulation durations.
+        Advance motion by elapsed time, optionally deferring projection until
+        drawing. Change rates specify the movement over 1/50 second. The default
+        duration advances one such interval; renderers supply fixed simulation
+        durations.
         """
         if not math.isfinite(elapsed_seconds) or elapsed_seconds < 0:
             raise ValueError("Elapsed time must be finite and non-negative.")
@@ -642,7 +646,8 @@ class Projection:
 
     def apply_controls(self, actions: Iterable[str], elapsed_seconds: float) -> None:
         """
-        Apply named movement actions over elapsed time without projecting points.
+        Apply named movement actions over elapsed time without projecting
+        points.
         """
         if not math.isfinite(elapsed_seconds) or elapsed_seconds < 0:
             raise ValueError("Elapsed time must be finite and non-negative.")
@@ -713,7 +718,7 @@ class Projection_Pygame(object):
 
     def run(self) -> None:
         """
-        Run timed simulation and rendering, releasing the display on every exit.
+        Run timed simulation and rendering, releasing the display on exit.
         """
         controls = {
             pygame.K_w: "rotate_x_positive", pygame.K_s: "rotate_x_negative",

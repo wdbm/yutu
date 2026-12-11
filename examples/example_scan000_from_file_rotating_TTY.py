@@ -7,6 +7,7 @@ import yutu
 
 POINT_PERCENTAGE = 10
 COLOUR_ENABLED = True
+DEPTH_TEST_ENABLED = True
 
 
 def main() -> None:
@@ -24,7 +25,9 @@ def main() -> None:
 
     projection = yutu.Projection(df=data)
     # Set COLOUR_ENABLED to False for monochrome output, or press C while running.
-    renderer = yutu.Projection_TTY(projection=projection, colour_enabled=COLOUR_ENABLED)
+    # Set DEPTH_TEST_ENABLED to False for averaged colours, or press B to toggle.
+    renderer = yutu.Projection_TTY(projection=projection, colour_enabled=COLOUR_ENABLED,
+                                   depth_test_enabled=DEPTH_TEST_ENABLED)
     renderer.run()
 
 

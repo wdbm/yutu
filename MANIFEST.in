@@ -1,0 +1,9 @@
+include LICENSE README.md RELEASING.md pyproject.toml
+recursive-include examples *.py *.3d
+recursive-include tests test_*.py
+recursive-include tools *.py
+prune build
+prune dist
+prune .git
+prune .venv
+global-exclude __pycache__ *.py[cod] .DS_Store
